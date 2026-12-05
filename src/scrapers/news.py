@@ -7,8 +7,9 @@ Reuters, CNBC, MarketWatch, WSJ, Bloomberg, FT, Yahoo Finance, etc.
 from __future__ import annotations
 
 import logging
+import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import feedparser
@@ -41,29 +42,43 @@ _HEADERS = {
 }
 _HTML_RE = re.compile(r"<[^>]+>")
 
+# Drop articles older than this many hours.  Several feeds (WSJ, Bloomberg,
+# Economist) re-serve months-old evergreen pieces that would otherwise be
+# scored as today's news.  Override with NEWS_MAX_AGE_HOURS.
+MAX_AGE_HOURS = float(os.getenv("NEWS_MAX_AGE_HOURS", "48"))
+
 
 def _clean(raw: str) -> str:
     text = _HTML_RE.sub(" ", raw)
     return re.sub(r"\s+", " ", text).strip()[:1000]
 
 
-def _parse_date(entry: dict) -> str:
+def _parse_date(entry: dict) -> Optional[datetime]:
+    """Return the entry's publish time in UTC, or None if it has no date."""
     for field in ("published_parsed", "updated_parsed"):
         t = entry.get(field)
         if t:
-            return datetime(*t[:6], tzinfo=timezone.utc).isoformat()
-    return datetime.now(timezone.utc).isoformat()
+            return datetime(*t[:6], tzinfo=timezone.utc)
+    return None
 
 
-def fetch_feed(feed_config: dict, limit: int = 20) -> list:
+def fetch_feed(feed_config: dict, limit: int = 20,
+               max_age_hours: float = MAX_AGE_HOURS) -> list:
     try:
         resp = requests.get(feed_config["url"], headers=_HEADERS, timeout=12)
         if resp.status_code not in (200,):
             logger.debug("News '%s': HTTP %d", feed_config["name"], resp.status_code)
             return []
         parsed = feedparser.parse(resp.content)
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
         articles = []
+        stale = 0
         for entry in parsed.entries[:limit]:
+            published = _parse_date(entry)
+            # Undated or stale items can't be trusted as current news.
+            if published is None or published < cutoff:
+                stale += 1
+                continue
             title = _clean(entry.get("title", ""))
             summary = _clean(entry.get("summary", entry.get("description", "")))
             text = f"{title}. {summary}" if summary else title
@@ -73,9 +88,12 @@ def fetch_feed(feed_config: dict, limit: int = 20) -> list:
                     "title": title,
                     "text": text,
                     "url": entry.get("link", ""),
-                    "published": _parse_date(entry),
+                    "published": published.isoformat(),
                 }
             )
+        if stale:
+            logger.debug("News '%s': dropped %d stale/undated items",
+                         feed_config["name"], stale)
         return articles
     except Exception as exc:
         logger.debug("News '%s' error: %s", feed_config["name"], exc)

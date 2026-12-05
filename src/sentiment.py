@@ -48,6 +48,7 @@ _BEARISH: dict[str, float] = {
 # ---------------------------------------------------------------------------
 _vader = None
 _finbert = None
+_finbert_failed = False  # don't retry a failed model load for every item
 
 
 def _get_vader():
@@ -61,8 +62,8 @@ def _get_vader():
 
 
 def _get_finbert():
-    global _finbert
-    if _finbert is None:
+    global _finbert, _finbert_failed
+    if _finbert is None and not _finbert_failed:
         try:
             from transformers import pipeline  # type: ignore
             logger.info("Loading FinBERT model…  (first run downloads ~420 MB)")
@@ -76,6 +77,7 @@ def _get_finbert():
         except Exception as exc:
             logger.warning("FinBERT unavailable (%s) — falling back to VADER.", exc)
             _finbert = None
+            _finbert_failed = True
     return _finbert
 
 
@@ -87,32 +89,43 @@ def _score_vader(text: str) -> float:
     return _get_vader().polarity_scores(text)["compound"]
 
 
+def _finbert_to_score(result: dict) -> float:
+    label, conf = result["label"], result["score"]
+    if label == "positive":
+        return conf
+    if label == "negative":
+        return -conf
+    return 0.0
+
+
 def _score_finbert(text: str) -> float:
     pipe = _get_finbert()
     if pipe is None:
         return _score_vader(text)
     try:
-        result = pipe(text[:512])[0]
-        label, conf = result["label"], result["score"]
-        if label == "positive":
-            return conf
-        elif label == "negative":
-            return -conf
-        return 0.0
+        return _finbert_to_score(pipe(text[:512])[0])
     except Exception:
         return _score_vader(text)
+
+
+def _score_finbert_batch(texts: list[str]) -> list[float]:
+    """Score many texts in one batched FinBERT call (much faster on CPU)."""
+    pipe = _get_finbert()
+    if pipe is None:
+        return [_score_vader(t) for t in texts]
+    try:
+        results = pipe([t[:512] for t in texts], batch_size=16)
+        return [_finbert_to_score(r) for r in results]
+    except Exception as exc:
+        logger.warning("FinBERT batch failed (%s) — scoring item by item.", exc)
+        return [_score_finbert(t) for t in texts]
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
-def analyze(text: str, use_finbert: bool = False) -> dict:
-    """Return sentiment dict with keys: score, label, confidence."""
-    if not text or not text.strip():
-        return {"score": 0.0, "label": "neutral", "confidence": 0.0}
-
-    raw = _score_finbert(text) if use_finbert else _score_vader(text)
+def _to_result(raw: float) -> dict:
     score = max(-1.0, min(1.0, raw))
 
     if score >= 0.3:
@@ -129,13 +142,26 @@ def analyze(text: str, use_finbert: bool = False) -> dict:
     }
 
 
+def analyze(text: str, use_finbert: bool = False) -> dict:
+    """Return sentiment dict with keys: score, label, confidence."""
+    if not text or not text.strip():
+        return _to_result(0.0)
+    return _to_result(_score_finbert(text) if use_finbert else _score_vader(text))
+
+
 def analyze_batch(items: list, use_finbert: bool = False) -> list:
     """Add score/label/confidence fields to every item in *items*."""
-    out = []
-    for item in items:
-        sentiment = analyze(item.get("text", ""), use_finbert=use_finbert)
-        out.append({**item, **sentiment})
-    return out
+    if not items:
+        return []
+    texts = [(i.get("text") or "").strip() for i in items]
+    if use_finbert:
+        idx = [n for n, t in enumerate(texts) if t]
+        raw = [0.0] * len(texts)
+        for n, sc in zip(idx, _score_finbert_batch([texts[n] for n in idx])):
+            raw[n] = sc
+    else:
+        raw = [_score_vader(t) if t else 0.0 for t in texts]
+    return [{**item, **_to_result(r)} for item, r in zip(items, raw)]
 
 
 def aggregate_sentiment(items: list) -> dict:

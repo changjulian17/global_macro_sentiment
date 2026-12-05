@@ -22,6 +22,7 @@ beautifulsoup4>=4.12.0      # HTML cleanup (optional, good to have)
 # ────────────────────────────────────────────────────────────────────────────
 # OPTIONAL — FinBERT (better accuracy, ~420 MB model downloaded on first use)
 # Uncomment these two lines if you want to use  python run.py --use-finbert
+# (CI installs them itself, with CPU-only torch — see deploy-pages.yml)
 # ────────────────────────────────────────────────────────────────────────────
 # transformers>=4.40.0
 # torch>=2.2.0
