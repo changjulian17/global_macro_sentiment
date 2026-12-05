@@ -57,6 +57,11 @@ def init_db() -> None:
         )
 
 
+def _score_or_none(agg: dict):
+    """Mean score, or None when the source returned no items (not a real 0)."""
+    return agg.get("mean", 0) if agg.get("count", 0) else None
+
+
 def save_run(summary: dict, posts: list) -> int:
     """Persist a run and its posts.  Returns the new run ID."""
     with _conn() as conn:
@@ -68,10 +73,10 @@ def save_run(summary: dict, posts: list) -> int:
             """,
             (
                 datetime.now(timezone.utc).isoformat(),
-                summary.get("overall", {}).get("mean", 0),
-                summary.get("fintwit", {}).get("mean", 0),
-                summary.get("reddit",  {}).get("mean", 0),
-                summary.get("news",    {}).get("mean", 0),
+                _score_or_none(summary.get("overall", {})),
+                _score_or_none(summary.get("fintwit", {})),
+                _score_or_none(summary.get("reddit",  {})),
+                _score_or_none(summary.get("news",    {})),
                 json.dumps(summary),
             ),
         )
@@ -105,11 +110,26 @@ def get_history(limit: int = 60) -> list[dict]:
     with _conn() as conn:
         rows = conn.execute(
             """
-            SELECT run_time, overall_score, fintwit_score, reddit_score, news_score
+            SELECT run_time, overall_score, fintwit_score, reddit_score,
+                   news_score, summary_json
             FROM   runs
             ORDER  BY run_time DESC
             LIMIT  ?
             """,
             (limit,),
         ).fetchall()
-    return list(reversed([dict(r) for r in rows]))
+    out = []
+    for r in reversed(rows):
+        row = dict(r)
+        # Older runs stored 0.0 for sources that returned nothing; use the
+        # saved item counts to turn those back into gaps.
+        try:
+            summary = json.loads(row.pop("summary_json") or "{}")
+        except (TypeError, ValueError):
+            summary = {}
+        for key in ("overall", "fintwit", "reddit", "news"):
+            agg = summary.get(key)
+            if isinstance(agg, dict) and not agg.get("count", 0):
+                row[f"{key}_score"] = None
+        out.append(row)
+    return out

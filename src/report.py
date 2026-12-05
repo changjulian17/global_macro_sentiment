@@ -135,7 +135,8 @@ def _market_rows(market_data: dict) -> str:
             if level_unit == "yield_pct":
                 price_str = f"{price:.3f}%"
             elif level_unit == "spread_bps":
-                price_str = f"{price:.1f} bps"
+                # FRED ICE BofA OAS series are quoted in percent; show bps.
+                price_str = f"{price * 100:.0f} bps"
             else:
                 price_str = f"{price:,.4f}" if price < 10 else (
                     f"{price:,.2f}" if price < 100_000 else f"{price:,.0f}"
@@ -189,6 +190,16 @@ def _post_cards(posts: list, n: int, ascending: bool = False) -> str:
 
 
 def _source_card(title: str, agg: dict) -> str:
+    if not agg.get("count", 0):
+        # Source returned nothing this run — don't show a fake neutral 0.000.
+        return (
+            f'<div class="card">'
+            f'<h2>{title}</h2>'
+            f'<div class="big-num" style="color:#8b949e">n/a</div>'
+            f'<div class="muted" style="margin-top:4px">No data this run — '
+            f'excluded from Overall</div>'
+            f"</div>"
+        )
     mean  = agg.get("mean", 0.0)
     color = _score_color(mean)
     return (
@@ -361,10 +372,10 @@ def generate_report(
     # History chart datasets (oldest -> newest)
     # Keep raw UTC timestamps so the browser can render them in local time.
     hist_run_times = [h.get("run_time", "") for h in history]
-    hist_overall = [round(h.get("overall_score", 0) or 0, 4) for h in history]
-    hist_ft      = [round(h.get("fintwit_score", 0) or 0, 4) for h in history]
-    hist_rd      = [round(h.get("reddit_score",  0) or 0, 4) for h in history]
-    hist_nw      = [round(h.get("news_score",    0) or 0, 4) for h in history]
+    hist_overall = [(None if h.get("overall_score") is None else round(h["overall_score"], 4)) for h in history]
+    hist_ft      = [(None if h.get("fintwit_score") is None else round(h["fintwit_score"], 4)) for h in history]
+    hist_rd      = [(None if h.get("reddit_score") is None else round(h["reddit_score"], 4)) for h in history]
+    hist_nw      = [(None if h.get("news_score") is None else round(h["news_score"], 4)) for h in history]
 
     # SPY daily returns aligned to run timestamps
     spy_returns = spy_returns or {}
